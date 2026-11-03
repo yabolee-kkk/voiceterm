@@ -413,7 +413,7 @@ class HubEngine(
     }
 
     /** 发一条文本；用户消息先落库，再走网络。fromVoice=true 表示这条是语音转写发来的 */
-    suspend fun send(sessionId: Long, text: String, fromVoice: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun send(sessionId: Long, text: String, fromVoice: Boolean = false, skillIds: List<String> = emptyList()): Result<String> = withContext(Dispatchers.IO) {
         val s = db.sessionDao().get(sessionId) ?: return@withContext Result.failure(IllegalStateException("会话不存在"))
         val at = System.currentTimeMillis()
         // 文字就是文字：哪怕这句话是语音转出来的，气泡也要回显文字。
@@ -425,12 +425,18 @@ class HubEngine(
                 text = text,
                 at = at,
                 kind = KIND_TEXT,
-                payload = if (fromVoice) "{\"fromVoice\":true}" else null,
+                // payload 记审计线索：这条是语音转来的 / 引用了哪些技能（正文由 hub 注入，不入库）
+                payload = run {
+                    val o = org.json.JSONObject()
+                    if (fromVoice) o.put("fromVoice", true)
+                    if (skillIds.isNotEmpty()) o.put("skillIds", org.json.JSONArray(skillIds))
+                    if (o.length() == 0) null else o.toString()
+                },
             )
         )
         db.sessionDao().touch(sessionId, text.take(200), at, STATUS_RUNNING, 0)
         nameFromFirstMessage(s, text)          // 第一句话 = 会话名
-        val r = runCatching { client.send(s.agentId, text, s.name) }
+        val r = runCatching { client.send(s.agentId, text, s.name, skillIds) }
         r.onSuccess { ack ->
             _errors.update { it + (s.agentId to null) }
             // 回执 msgId 补回到用户消息上，便于将来按 replyCtx 精确归属
@@ -441,6 +447,9 @@ class HubEngine(
         }
         r.map { it.msgId }
     }
+
+    /** 技能列表（给 ChatViewModel 的 "/" 面板用） */
+    suspend fun skills(): List<ai.local.voiceagent.net.SkillInfo> = withContext(Dispatchers.IO) { client.skills() }
 
     /** 发一条语音条：本地先落盘存档，再上传给 cc-connect（它会自己转写并回语音） */
     suspend fun sendVoice(sessionId: Long, wav: ByteArray, durationMs: Long): Result<String> = withContext(Dispatchers.IO) {

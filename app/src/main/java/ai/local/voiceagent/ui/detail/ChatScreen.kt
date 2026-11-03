@@ -241,11 +241,26 @@ class ChatViewModel(
         }
     }
 
-    fun send(text: String, fromVoice: Boolean = false) {
+    fun send(text: String, fromVoice: Boolean = false, skillIds: List<String> = emptyList()) {
         val t = normalizeCommand(text.trim())
         if (t.isEmpty()) return
         viewModelScope.launch {
-            engine.send(sessionId, t, fromVoice)
+            engine.send(sessionId, t, fromVoice, skillIds)
+        }
+    }
+
+    // ---- 技能引用（Grok Bot 的 Skill 概念，最小实现）----
+    // 列表懒加载一次就够：技能是低频变更，没必要每次打开都拉
+    val skills = MutableStateFlow<List<ai.local.voiceagent.net.SkillInfo>>(emptyList())
+    private var skillsLoaded = false
+
+    fun loadSkills(force: Boolean = false) {
+        if (skillsLoaded && !force) return
+        skillsLoaded = true
+        viewModelScope.launch {
+            runCatching { engine.skills() }
+                .onSuccess { skills.value = it }
+                .onFailure { skillsLoaded = false }   // 失败就允许下次重试
         }
     }
 
@@ -876,6 +891,10 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
     val debugScope = androidx.compose.runtime.rememberCoroutineScope()
     var input by remember { mutableStateOf("") }
     var inputFromVoice by remember { mutableStateOf(false) }
+    // 技能引用：输入 "/" 弹候选，选中后挂成一行 chip，随这条消息一起发
+    val allSkills by vm.skills.collectAsStateWithLifecycle()
+    var pickedSkills by remember { mutableStateOf<List<ai.local.voiceagent.net.SkillInfo>>(emptyList()) }
+    var showSkills by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val configured = App.prefs.configured
 
@@ -1198,6 +1217,75 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
                         }) { Text("🎤 发语音条", fontSize = 12.sp) }
                     }
                 }
+                // ---- 技能引用：已选 chip + 候选列表 ----
+                if (pickedSkills.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 8.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        pickedSkills.forEach { sk ->
+                            Text(
+                                "🧩 ${sk.name} ✕",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clickable { pickedSkills = pickedSkills.filterNot { it.id == sk.id } }
+                                    .padding(end = 10.dp, top = 2.dp, bottom = 2.dp),
+                            )
+                        }
+                    }
+                }
+                if (showSkills) {
+                    val q = input.removePrefix("/").trim().lowercase()
+                    val cand = if (q.isEmpty()) allSkills.take(8) else allSkills.filter {
+                        it.name.lowercase().contains(q) || it.id.lowercase().contains(q) ||
+                            it.description.lowercase().contains(q)
+                    }.take(8)
+                    Surface(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, bottom = 2.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            if (cand.isEmpty()) {
+                                Text(
+                                    if (allSkills.isEmpty()) "技能列表加载中…" else "没有匹配的技能",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                )
+                            }
+                            cand.forEach { sk ->
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (pickedSkills.none { it.id == sk.id }) {
+                                                pickedSkills = pickedSkills + sk
+                                            }
+                                            input = ""
+                                            showSkills = false
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                ) {
+                                    Text(sk.name, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface)
+                                    if (sk.description.isNotBlank()) {
+                                        Text(
+                                            sk.description.take(64),
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1244,7 +1332,16 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
                     ) {
                     OutlinedTextField(
                         value = input,
-                        onValueChange = { input = it },
+                        onValueChange = { v ->
+                            input = v
+                            // 以 "/" 开头且还没开始写正文时，把技能候选列表打开
+                            if (v.startsWith("/") && !v.drop(1).contains(' ') && !v.contains('\n')) {
+                                showSkills = true
+                                vm.loadSkills()
+                            } else if (showSkills && !v.startsWith("/")) {
+                                showSkills = false
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
                         placeholder = {
                             Text(
@@ -1271,8 +1368,11 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
                             vm.discardHeld()          // 文字已经在输入框里发走了，这段录音和上面那条提示条一起清掉
                             follow = true
                             forceFollow += 1
+                            val ids = pickedSkills.map { it.id }
+                            pickedSkills = emptyList()
+                            showSkills = false
                             if (pendingFiles.isNotEmpty()) vm.sendWithAttachments(t)   // 文字在前、附件在后，一条发出去
-                            else vm.send(t, fromVoice = wasVoice)
+                            else vm.send(t, fromVoice = wasVoice, skillIds = ids)
                             hideInputBar()                                             // 发完收起键盘
                         },
                         enabled = input.isNotBlank() || pendingFiles.isNotEmpty(),

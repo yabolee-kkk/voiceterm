@@ -29,6 +29,15 @@ data class AgentInfo(
 
 data class SendAck(val msgId: String, val sessionKey: String)
 
+/** 一条可引用的技能（对应 hub /v1/skills 的一条） */
+data class SkillInfo(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val tags: List<String> = emptyList(),
+    val draft: Boolean = false,
+)
+
 data class AsrResult(val text: String, val engine: String)
 
 class HubHttpException(val code: Int, msg: String) : IOException(msg)
@@ -86,17 +95,42 @@ class HubClient(private val prefs: Prefs) {
         }
     }
 
-    suspend fun send(agentId: String, text: String, name: String): SendAck = withContext(Dispatchers.IO) {
+    suspend fun send(agentId: String, text: String, name: String, skillIds: List<String> = emptyList()): SendAck = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("text", text)
             .put("name", name)
             .put("deviceId", prefs.deviceId)
+        // 技能引用：hub 会把这些技能的正文拼在 text 前面再交给 agent（用户这条消息仍是原话）
+        if (skillIds.isNotEmpty()) payload.put("skillIds", org.json.JSONArray(skillIds))
         val body = payload.toString().toRequestBody(JSON)
         http.newCall(req("/v1/sessions/${enc(agentId)}/message").post(body).build()).execute().use { r ->
             val s = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw HubHttpException(r.code, "POST message → ${r.code} ${s.take(200)}")
             val o = JSONObject(s)
             SendAck(o.optString("msgId"), o.optString("sessionKey"))
+        }
+    }
+
+    /**
+     * 技能列表（手机端输入 "/" 时用）。hub 侧索引 Hermes 技能目录下的 SKILL.md，缓存 60 秒。
+     * 只取列表，不取正文 —— 正文由 hub 在发送时按 id 注入，手机端不需要它。
+     */
+    suspend fun skills(): List<SkillInfo> = withContext(Dispatchers.IO) {
+        http.newCall(req("/v1/skills").get().build()).execute().use { r ->
+            val s = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw HubHttpException(r.code, "GET /v1/skills → ${r.code} ${s.take(200)}")
+            val arr = org.json.JSONObject(s).optJSONArray("skills") ?: org.json.JSONArray()
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val tags = o.optJSONArray("tags")
+                SkillInfo(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    description = o.optString("description"),
+                    tags = if (tags == null) emptyList() else (0 until tags.length()).map { tags.optString(it) },
+                    draft = o.optBoolean("draft"),
+                )
+            }
         }
     }
 

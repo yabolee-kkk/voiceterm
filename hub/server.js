@@ -10,6 +10,7 @@ const P = require('./adapter/protocol');
 const { stripFooter, speakable } = require('./lib/sanitize');
 const gw = require('./lib/gateway');
 const { fixTerms } = require('./lib/asr-fix');
+const skills = require('./lib/skills');   // 技能索引：手机端 / 引用技能（P0-1、P0-2）
 
 const hub = new AgentHub();
 const subscribers = new Map();   // agentId -> Set<res>
@@ -382,6 +383,28 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { sessions: hub.status() });
   }
 
+  // ---- 技能（Grok Bot 的 Skill 概念，最小实现）----
+  // 列表只给手机端挑选用，正文按需单取，避免一次把几百 KB 全推给手机
+  if (path === '/v1/skills' && req.method === 'GET') {
+    const all = skills.list();
+    return json(res, 200, {
+      root: skills.ROOT,
+      count: all.length,
+      maxInjectBytes: skills.MAX_INJECT,
+      skills: all.map((x) => ({
+        id: x.id, name: x.name, description: x.description,
+        tags: x.tags, size: x.size, draft: x.draft,
+      })),
+    });
+  }
+
+  if (path === '/v1/skill' && req.method === 'GET') {
+    const id = new URL(req.url, 'http://x').searchParams.get('id') || '';
+    const one = skills.get(id);
+    if (!one) return json(res, 404, { error: `技能不存在: ${id}` });
+    return json(res, 200, { id: one.id, meta: one.meta, bytes: one.bytes, body: one.body });
+  }
+
   // 发消息
   let m = path.match(/^\/v1\/sessions\/([^/]+)\/message$/);
   if (m && req.method === 'POST') {
@@ -395,21 +418,35 @@ const server = http.createServer(async (req, res) => {
     const msgId = 'm' + Date.now() + '-' + crypto.randomBytes(3).toString('hex');
     try { hub.require(agentId); } catch (e) { return json(res, 404, { error: e.message }); }
 
+    // 技能引用：手机端传 skillIds[]，hub 把技能正文拼在用户原话前面。
+    // 只影响发给 agent 的内容，用户那条消息在手机库里仍是原话（payload 里记 skillIds 供审计）。
+    const skillIds = Array.isArray(body.skillIds) ? body.skillIds.map(String).filter(Boolean) : [];
+    let outText = text;
+    let usedSkills = [];
+    if (skillIds.length) {
+      const inj = skills.inject(skillIds);
+      if (inj.text) { outText = inj.text + text; usedSkills = inj.used; }
+      if (inj.truncated.length) log.warn(`[${agentId}] 技能正文超限已截断: ${inj.truncated.join(', ')}`);
+      if (!inj.used.length) log.warn(`[${agentId}] 技能 id 全部无效，按原话发送: ${skillIds.join(', ')}`);
+      remember(agentId, 'skill', { msgId, skillIds: usedSkills, bytes: inj.bytes });
+      log.info(`[${agentId}] 技能注入 ${usedSkills.length} 个 / ${inj.bytes} 字节 → ${usedSkills.join(', ')}`);
+    }
+
     // 本地 CLI Agent（Hermes / .31 的 Pi）：hub 直接跑，不经 bridge
     if (LOCAL.has(agentId)) {
       pending.set(msgId, { agentId, msgId, at: Date.now(), local: true });
-      runLocalAgent(LOCAL.get(agentId), { agentId, text, sessionName: name, msgId });
+      runLocalAgent(LOCAL.get(agentId), { agentId, text: outText, sessionName: name, msgId });
       log.info(`[${agentId}] 收消息（本地）msgId=${msgId} 字数=${text.length}`);
-      return json(res, 202, { ok: true, msgId, agentId, local: true });
+      return json(res, 202, { ok: true, msgId, agentId, local: true, skills: usedSkills });
     }
 
-    const frame = P.buildMessage({ msgId, agentId, deviceId, name, text });
+    const frame = P.buildMessage({ msgId, agentId, deviceId, name, text: outText });
     try { hub.send(agentId, frame); }
     catch (e) { return json(res, e.code === 'NOT_READY' ? 503 : 502, { error: e.message }); }
 
     pending.set(msgId, { agentId, msgId, at: Date.now() });
     log.info(`[${agentId}] 收消息 msgId=${msgId} 字数=${text.length}`);
-    return json(res, 202, { ok: true, msgId, sessionKey: frame.session_key, agentId });
+    return json(res, 202, { ok: true, msgId, sessionKey: frame.session_key, agentId, skills: usedSkills });
   }
 
   // 事件流
