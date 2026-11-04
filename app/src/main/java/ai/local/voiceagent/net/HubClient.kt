@@ -34,6 +34,8 @@ data class SkillInfo(
     val id: String,
     val name: String,
     val description: String = "",
+    /** 中文简介（hub 从 frontmatter 的 description_zh 取，取不到就从正文标题推） */
+    val descriptionZh: String = "",
     val tags: List<String> = emptyList(),
     val draft: Boolean = false,
 )
@@ -127,6 +129,7 @@ class HubClient(private val prefs: Prefs) {
                     id = o.optString("id"),
                     name = o.optString("name"),
                     description = o.optString("description"),
+                    descriptionZh = o.optString("descriptionZh"),
                     tags = if (tags == null) emptyList() else (0 until tags.length()).map { tags.optString(it) },
                     draft = o.optBoolean("draft"),
                 )

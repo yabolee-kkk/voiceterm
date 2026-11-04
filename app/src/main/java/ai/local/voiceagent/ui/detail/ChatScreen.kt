@@ -1241,7 +1241,7 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
                     val q = input.removePrefix("/").trim().lowercase()
                     val cand = if (q.isEmpty()) allSkills.take(8) else allSkills.filter {
                         it.name.lowercase().contains(q) || it.id.lowercase().contains(q) ||
-                            it.description.lowercase().contains(q)
+                            it.description.lowercase().contains(q) || it.descriptionZh.contains(q)
                     }.take(8)
                     Surface(
                         Modifier
@@ -1273,12 +1273,26 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
                                         .padding(horizontal = 12.dp, vertical = 5.dp),
                                 ) {
                                     Text(sk.name, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface)
-                                    if (sk.description.isNotBlank()) {
+                                    // 中文简介在前（用户看的是这个），英文描述退成一行小字 —— 英文是触发词，留着
+                                    val zh = sk.descriptionZh
+                                    if (zh.isNotBlank()) {
                                         Text(
-                                            sk.description.take(64),
-                                            fontSize = 10.5.sp,
+                                            zh,
+                                            fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
+                                        )
+                                    }
+                                    if (sk.description.isNotBlank()) {
+                                        // 不再提前 take(64) 截断：让 Compose 按宽度自动省略，末尾才会出现 "…"
+                                        Text(
+                                            sk.description,
+                                            fontSize = if (zh.isNotBlank()) 9.5.sp else 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                                alpha = if (zh.isNotBlank()) 0.65f else 1f,
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }

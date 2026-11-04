@@ -392,7 +392,7 @@ const server = http.createServer(async (req, res) => {
       count: all.length,
       maxInjectBytes: skills.MAX_INJECT,
       skills: all.map((x) => ({
-        id: x.id, name: x.name, description: x.description,
+        id: x.id, name: x.name, description: x.description, descriptionZh: x.descriptionZh,
         tags: x.tags, size: x.size, draft: x.draft,
       })),
     });
