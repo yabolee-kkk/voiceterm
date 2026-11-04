@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -1239,10 +1241,11 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
                 }
                 if (showSkills) {
                     val q = input.removePrefix("/").trim().lowercase()
-                    val cand = if (q.isEmpty()) allSkills.take(8) else allSkills.filter {
+                    // 不再只给 8 条：改成可滚动的长列表，最多 60 条，靠过滤缩小范围
+                    val cand = if (q.isEmpty()) allSkills.take(60) else allSkills.filter {
                         it.name.lowercase().contains(q) || it.id.lowercase().contains(q) ||
                             it.description.lowercase().contains(q) || it.descriptionZh.contains(q)
-                    }.take(8)
+                    }.take(60)
                     Surface(
                         Modifier
                             .fillMaxWidth()
@@ -1250,16 +1253,24 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Column(Modifier.padding(vertical = 4.dp)) {
+                        // 必须用 LazyColumn + 限高：以前是 Column，超出屏幕的部分既不能滚动也滚不到（用户实测）
+                        LazyColumn(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
                             if (cand.isEmpty()) {
-                                Text(
-                                    if (allSkills.isEmpty()) "技能列表加载中…" else "没有匹配的技能",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                )
+                                item {
+                                    Text(
+                                        if (allSkills.isEmpty()) "技能列表加载中…" else "没有匹配的技能",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    )
+                                }
                             }
-                            cand.forEach { sk ->
+                            items(cand, key = { it.id }) { sk ->
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
@@ -1284,7 +1295,7 @@ fun ChatScreen(sessionId: Long, onBack: () -> Unit) {
                                         )
                                     }
                                     if (sk.description.isNotBlank()) {
-                                        // 不再提前 take(64) 截断：让 Compose 按宽度自动省略，末尾才会出现 "…"
+                                        // 不提前 take(N) 截断：交给 Compose 省略号，避免半个单词
                                         Text(
                                             sk.description,
                                             fontSize = if (zh.isNotBlank()) 9.5.sp else 10.5.sp,
